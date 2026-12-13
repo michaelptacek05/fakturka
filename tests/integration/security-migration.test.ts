@@ -38,7 +38,12 @@ it("bezpečnostní migrace zachová existující profil, číslování, doklad, 
     `);
     const tables = ["UserProfile", "Client", "InvoiceSequence", "Invoice", "InvoiceItem", "InvoicePayment"];
     async function snapshot() {
-      return Promise.all(tables.map(async (table) => (await db.query(`SELECT row_to_json(t) AS value FROM "${table}" AS t ORDER BY id`)).rows));
+      const rows: unknown[][] = [];
+      for (const table of tables) {
+        const result = await db.query(`SELECT row_to_json(t) AS value FROM "${table}" AS t ORDER BY id`);
+        rows.push(result.rows);
+      }
+      return rows;
     }
     const before = await snapshot();
     await db.query(await readFile(new URL(`${securityMigration}/migration.sql`, root), "utf8"));
