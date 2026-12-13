@@ -14,9 +14,22 @@ updates:
       - dependency-name: "@types/node"
         update-types: ["version-update:semver-major"]
     groups:
+      # Svázané balíčky aktualizovat společně i při změně hlavní verze.
       next-react:
+        applies-to: version-updates
         patterns:
           - next
           - eslint-config-next
           - react
           - react-dom
+      prisma:
+        applies-to: version-updates
+        patterns:
+          - prisma
+          - "@prisma/client"
+          - "@prisma/adapter-pg"
+      # Dependabot použije první odpovídající skupinu.
+      npm-minor-patch:
+        applies-to: version-updates
+        patterns: ["*"]
+        update-types: [minor, patch]
