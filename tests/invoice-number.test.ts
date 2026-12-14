@@ -5,6 +5,7 @@ import {
   buildVariableSymbol,
   extractInvoiceSerial,
   getInvoicePeriodKey,
+  INVOICE_NUMBER_FORMATS,
   normalizeInvoiceNumberFormat,
 } from "@/lib/invoice-number";
 import { ValidationError } from "@/lib/validation";
@@ -32,6 +33,15 @@ describe("getInvoicePeriodKey", () => {
 });
 
 describe("buildInvoiceNumber", () => {
+  it.each(INVOICE_NUMBER_FORMATS)(
+    "pro formát $value odpovídá číslo faktury ukázce v nastavení",
+    ({ value, example }) => {
+      const zari = new Date("2026-09-15T00:00:00");
+
+      expect(buildInvoiceNumber(value, zari, 1)).toBe(example);
+    },
+  );
+
   it("doplní rok, měsíc a pořadí na šířku zástupných znaků", () => {
     expect(buildInvoiceNumber("YYYYMM###", leden, 1)).toBe("202601001");
     expect(buildInvoiceNumber("YYYYMM####", leden, 42)).toBe("2026010042");

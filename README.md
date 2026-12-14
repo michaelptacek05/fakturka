@@ -347,6 +347,15 @@ Formát se nastavuje v **Nastavení → Číslování faktur**. Zástupné znaky
 - `MM` — měsíc
 - `###` — pořadové číslo, počet znaků `#` určuje počet míst
 
+Příklady čísel faktur pro září 2026 a pořadové číslo 1
+
+| Formát | Číslo faktury | Kdy řada začíná znovu od 1 |
+| --- | --- | --- |
+| `YYYYMM####` | `2026090001` | Každý měsíc |
+| `YYYYMM###` (výchozí) | `202609001` | Každý měsíc |
+| `YYYY####` | `20260001` | Každý rok |
+| `########` | `00000001` | Nikdy |
+
 Pokud formát obsahuje `MM`, řada se resetuje každý měsíc. Pokud jen `YYYY`, tak
 každý rok. Bez obojího běží průběžně. Změna formátu se projeví až u další
 vystavené faktury, existující doklady si své číslo ponechají.
