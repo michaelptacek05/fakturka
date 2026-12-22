@@ -26,6 +26,7 @@ type InvoiceBulkRow = {
   href: string;
   id: string;
   issueDate: string;
+  nextAnnualIssueDate?: string;
   number: string;
   /** Jen u částečně uhrazené faktury — doplní se pod celkovou částku. */
   remaining?: string;
@@ -49,6 +50,17 @@ const badgeVariant: Record<
   partial: "warning",
   unpaid: "warning",
 };
+
+function AnnualScheduleLabel({ nextIssueDate }: { nextIssueDate: string }) {
+  return (
+    <div className="print-hidden space-y-1 md:mt-1">
+      <Badge variant="outline">Roční opakování</Badge>
+      <p className="text-xs font-normal text-muted-foreground">
+        Další vystavení {nextIssueDate}
+      </p>
+    </div>
+  );
+}
 
 export function InvoiceBulkTable({ invoices }: InvoiceBulkTableProps) {
   const [selection, setSelectedIds] = useState<string[]>([]);
@@ -94,11 +106,16 @@ export function InvoiceBulkTable({ invoices }: InvoiceBulkTableProps) {
           return;
         }
 
-        if (
-          !window.confirm(
-            `Opravdu chcete smazat vybrané faktury (${selectedCount})? Tato akce nejde vrátit zpět.`,
-          )
-        ) {
+        const selected = new Set(selectedIds);
+        const endsAnnualSchedule = invoices.some(
+          (invoice) => invoice.nextAnnualIssueDate && selected.has(invoice.id),
+        );
+        const message = `Opravdu chcete smazat vybrané faktury (${selectedCount})? Tato akce nejde vrátit zpět.`;
+        const scheduleWarning = endsAnnualSchedule
+          ? " Smazáním posledního dokladu série se ukončí její roční opakování."
+          : "";
+
+        if (!window.confirm(message + scheduleWarning)) {
           event.preventDefault();
         }
       }}
@@ -180,6 +197,9 @@ export function InvoiceBulkTable({ invoices }: InvoiceBulkTableProps) {
                 <span className="text-xs text-muted-foreground">Splatnost {invoice.dueDate}</span>
               </div>
               {invoice.remaining ? <p className="text-xs text-muted-foreground">Zbývá {invoice.remaining}</p> : null}
+              {invoice.nextAnnualIssueDate ? (
+                <AnnualScheduleLabel nextIssueDate={invoice.nextAnnualIssueDate} />
+              ) : null}
             </div>
           </li>
         ))}
@@ -226,6 +246,9 @@ export function InvoiceBulkTable({ invoices }: InvoiceBulkTableProps) {
                   >
                     {invoice.number}
                   </Link>
+                  {invoice.nextAnnualIssueDate ? (
+                    <AnnualScheduleLabel nextIssueDate={invoice.nextAnnualIssueDate} />
+                  ) : null}
                 </TableCell>
                 <TableCell>{invoice.clientName}</TableCell>
                 <TableCell className="tabular-nums text-muted-foreground">

@@ -20,6 +20,8 @@ import {
 import { Field, InputField, TextareaField } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Select } from "@/components/ui/select";
+import { formatAnnualDate, nextAnnualIssueDate } from "@/lib/annual-dates";
+import type { buildStoredClientSnapshot } from "@/lib/invoice-client";
 import { cn } from "@/lib/utils";
 
 type InvoiceRow = {
@@ -48,16 +50,24 @@ type InvoiceFormValues = {
   specificSymbol: string;
 };
 
+export type StoredClient = ReturnType<typeof buildStoredClientSnapshot> & {
+  id: string;
+  clientPhone: string | null;
+};
+
 type InvoiceFormProps = {
   action: (formData: FormData) => void;
   defaultDueDate: string;
   defaultIssueDate: string;
   defaultTaxableSupplyDate?: string;
   defaultValues?: Partial<InvoiceFormValues>;
+  hasAnnualSchedule?: boolean;
   initialItems?: InvoiceItemInput[];
   isVatPayer: boolean;
   readOnly?: boolean;
+  storedClient?: StoredClient;
   submitLabel?: string;
+  todayUtc?: string;
 };
 
 const dueDatePresets = [
@@ -174,16 +184,42 @@ function getRowTotal(row: InvoiceRow, isVatPayer: boolean) {
   return getRowAmounts(row, isVatPayer).lineTotalCents / 100;
 }
 
+function StoredClientSummary({ client }: { client: StoredClient }) {
+  return (
+    <CardContent className="flex flex-col items-start justify-between gap-4 sm:flex-row">
+      <input type="hidden" name="clientId" value={client.id} />
+      <div className="min-w-0 space-y-2 wrap-anywhere text-sm">
+        <div>
+          <p className="font-medium">{client.clientName}</p>
+          <p>{client.clientStreet}</p>
+          <p>{client.clientPostalCode} {client.clientCity}</p>
+          <p>{client.clientCountry}</p>
+        </div>
+        {client.clientIco ? <p>IČO {client.clientIco}</p> : null}
+        {client.clientDic ? <p>DIČ {client.clientDic}</p> : null}
+        {client.clientEmail ? <p>E-mail {client.clientEmail}</p> : null}
+        {client.clientPhone ? <p>Telefon {client.clientPhone}</p> : null}
+      </div>
+      <Button asChild size="sm" variant="outline">
+        <Link href={`/clients/${encodeURIComponent(client.id)}`}>Upravit odběratele</Link>
+      </Button>
+    </CardContent>
+  );
+}
+
 export function InvoiceForm({
   action,
   defaultDueDate,
   defaultIssueDate,
   defaultTaxableSupplyDate,
   defaultValues,
+  hasAnnualSchedule = false,
   initialItems,
   isVatPayer,
   readOnly = false,
+  storedClient,
   submitLabel = "Vystavit fakturu",
+  todayUtc,
 }: InvoiceFormProps) {
   // ID prvků musí být stejné na serveru i v prohlížeči, jinak React
   // nahlásí neshodu při hydrataci. Náhodné row.id slouží jen jako React key.
@@ -199,6 +235,8 @@ export function InvoiceForm({
     return [createEmptyRow()];
   });
   const [issueDate, setIssueDate] = useState(defaultIssueDate);
+  const [repeatYearly, setRepeatYearly] = useState(false);
+  const isRecurring = hasAnnualSchedule || repeatYearly;
   const [taxableSupplyDate, setTaxableSupplyDate] = useState(
     defaultTaxableSupplyDate ?? defaultIssueDate,
   );
@@ -222,6 +260,12 @@ export function InvoiceForm({
     specificSymbol: defaultValues?.specificSymbol ?? "",
   };
   const isEditable = !readOnly;
+  const annualAnchor = repeatYearly && /^\d{4}-\d{2}-\d{2}$/.test(issueDate)
+    ? new Date(`${issueDate}T00:00:00Z`)
+    : null;
+  const nextIssueDate = todayUtc && annualAnchor && Number.isFinite(annualAnchor.getTime())
+    ? nextAnnualIssueDate(annualAnchor, new Date(`${todayUtc}T00:00:00Z`))
+    : null;
 
   const totals = useMemo(
     () => {
@@ -271,10 +315,14 @@ export function InvoiceForm({
                 id="issueDate"
                 type="date"
                 name="issueDate"
+                required={isRecurring}
                 value={issueDate}
                 onChange={(event) => {
                   const nextIssueDate = event.target.value;
 
+                  if (todayUtc && taxableSupplyDate === issueDate) {
+                    setTaxableSupplyDate(nextIssueDate);
+                  }
                   setIssueDate(nextIssueDate);
 
                   if (dueDatePreset !== "custom") {
@@ -333,104 +381,141 @@ export function InvoiceForm({
                 id="dueDate"
                 type="date"
                 name="dueDate"
+                required={isRecurring}
+                min={isRecurring ? issueDate : undefined}
                 value={dueDate}
                 onChange={(event) => updateDueDateFromInput(event.target.value)}
                 disabled={!isEditable}
               />
             </Field>
           </div>
+          {isEditable && todayUtc ? (
+            <div className="mt-4 border-t border-border pt-2">
+              <label className="inline-flex min-h-11 items-center gap-2.5 text-sm font-medium">
+                <input
+                  type="checkbox"
+                  name="repeatYearly"
+                  value="on"
+                  checked={repeatYearly}
+                  onChange={(event) => setRepeatYearly(event.target.checked)}
+                  aria-describedby={`${fieldPrefix}-annual-preview`}
+                  className="size-4 accent-primary focus-visible:ring-[3px] focus-visible:ring-ring/35"
+                />
+                Opakovat každý rok
+              </label>
+              <div id={`${fieldPrefix}-annual-preview`} role="status" className="text-sm text-muted-foreground">
+                {repeatYearly ? (
+                  nextIssueDate ? (
+                    <p>
+                      Další fakturu automaticky vystavíme{" "}
+                      <time className="whitespace-nowrap" dateTime={nextIssueDate.toISOString().slice(0, 10)}>
+                        {formatAnnualDate(nextIssueDate)}
+                      </time>
+                      . Odeslání odběrateli je na vás.
+                    </p>
+                  ) : (
+                    <p>Pro výpočet dalšího termínu zadejte datum vystavení.</p>
+                  )
+                ) : null}
+              </div>
+            </div>
+          ) : null}
         </CardContent>
       </Card>
 
       <Card>
         <CardHeader>
           <CardTitle>Odběratel</CardTitle>
-          <CardDescription>
-            Údaje se uloží na fakturu i do adresáře odběratelů.
-          </CardDescription>
-        </CardHeader>
-        <CardContent className="space-y-6">
-          {isEditable ? (
-            <CompanyLookup
-              label="Vyhledat odběratele v ARES podle názvu firmy"
-              fieldNames={{
-                city: "clientCity",
-                country: "clientCountry",
-                dic: "clientDic",
-                ico: "clientIco",
-                name: "clientName",
-                postalCode: "clientPostalCode",
-                street: "clientStreet",
-              }}
-            />
+          {!storedClient && todayUtc ? (
+            <CardDescription>
+              Údaje se uloží na fakturu i do adresáře odběratelů.
+            </CardDescription>
           ) : null}
+        </CardHeader>
+        {storedClient ? <StoredClientSummary client={storedClient} /> : (
+          <CardContent className="space-y-6">
+            {isEditable ? (
+              <CompanyLookup
+                label="Vyhledat odběratele v ARES podle názvu firmy"
+                fieldNames={{
+                  city: "clientCity",
+                  country: "clientCountry",
+                  dic: "clientDic",
+                  ico: "clientIco",
+                  name: "clientName",
+                  postalCode: "clientPostalCode",
+                  street: "clientStreet",
+                }}
+              />
+            ) : null}
 
-          <div className="grid grid-cols-2 gap-4">
-            <InputField
-              className="col-span-2"
-              label="Firma nebo jméno"
-              name="clientName"
-              required
-              placeholder="Název firmy nebo jméno odběratele"
-              defaultValue={values.clientName}
-              disabled={!isEditable}
-            />
-            <InputField
-              className="col-span-2 sm:col-span-1"
-              label="Ulice a číslo"
-              name="clientStreet"
-              required
-              defaultValue={values.clientStreet}
-              disabled={!isEditable}
-            />
-            <InputField
-              label="Město"
-              name="clientCity"
-              required
-              defaultValue={values.clientCity}
-              disabled={!isEditable}
-            />
-            <InputField
-              label="PSČ"
-              name="clientPostalCode"
-              required
-              defaultValue={values.clientPostalCode}
-              disabled={!isEditable}
-            />
-            <InputField
-              label="Země"
-              name="clientCountry"
-              defaultValue={values.clientCountry}
-              disabled={!isEditable}
-            />
-            <InputField
-              label="IČO"
-              name="clientIco"
-              inputMode="numeric"
-              defaultValue={values.clientIco}
-              disabled={!isEditable}
-            />
-            <InputField
-              label="DIČ"
-              name="clientDic"
-              defaultValue={values.clientDic}
-              disabled={!isEditable}
-            />
-            <InputField
-              label="E-mail"
-              name="clientEmail"
-              type="email"
-              defaultValue={values.clientEmail}
-              disabled={!isEditable}
-            />
-            <InputField
-              label="Telefon"
-              name="clientPhone"
-              defaultValue={values.clientPhone}
-              disabled={!isEditable}
-            />
-          </div>
-        </CardContent>
+            <div className="grid grid-cols-2 gap-4">
+              <InputField
+                className="col-span-2"
+                label="Firma nebo jméno"
+                name="clientName"
+                required
+                placeholder="Název firmy nebo jméno odběratele"
+                defaultValue={values.clientName}
+                disabled={!isEditable}
+              />
+              <InputField
+                className="col-span-2 sm:col-span-1"
+                label="Ulice a číslo"
+                name="clientStreet"
+                required
+                defaultValue={values.clientStreet}
+                disabled={!isEditable}
+              />
+              <InputField
+                label="Město"
+                name="clientCity"
+                required
+                defaultValue={values.clientCity}
+                disabled={!isEditable}
+              />
+              <InputField
+                label="PSČ"
+                name="clientPostalCode"
+                required
+                defaultValue={values.clientPostalCode}
+                disabled={!isEditable}
+              />
+              <InputField
+                label="Země"
+                name="clientCountry"
+                defaultValue={values.clientCountry}
+                disabled={!isEditable}
+              />
+              <InputField
+                label="IČO"
+                name="clientIco"
+                inputMode="numeric"
+                defaultValue={values.clientIco}
+                disabled={!isEditable}
+              />
+              <InputField
+                label="DIČ"
+                name="clientDic"
+                defaultValue={values.clientDic}
+                disabled={!isEditable}
+              />
+              <InputField
+                label="E-mail"
+                name="clientEmail"
+                type="email"
+                defaultValue={values.clientEmail}
+                disabled={!isEditable}
+              />
+              <InputField
+                label="Telefon"
+                name="clientPhone"
+                defaultValue={values.clientPhone}
+                disabled={!isEditable}
+              />
+            </div>
+          </CardContent>
+        )}
       </Card>
 
       <Card>

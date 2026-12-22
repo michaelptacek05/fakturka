@@ -116,6 +116,82 @@ test("návrat po přihlášení zůstane lokální a odhlášení zneplatní pů
   expect(replay.headers().location).toContain("/login");
 });
 
+for (const width of [390, 1280]) {
+  test(`roční faktura z adresáře a zastavení z detailu odběratele (${width} px)`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 900 });
+    await db.query(`INSERT INTO "Client"
+      (id, "profileId", "fullName", street, city, "postalCode", "updatedAt")
+      VALUES ('client-annual', 'test-profile', 'Jana Testovací', 'Původní 12', 'Brno', '60200', now())`);
+    await signIn(page);
+    await page.goto("/clients");
+    await page.getByRole("link", { name: "Nová faktura pro odběratele Jana Testovací" }).click();
+    await expect(page).toHaveURL(/\/invoices\/new\?clientId=client-annual$/);
+    await expect(page.getByText("Jana Testovací", { exact: true })).toBeVisible();
+    await expect(page.getByText("Původní 12", { exact: true })).toBeVisible();
+    await expect(page.locator('[name="clientName"]')).toHaveCount(0);
+    const annual = page.getByRole("checkbox", { name: "Opakovat každý rok" });
+    await expect(annual).not.toBeChecked();
+    await page.locator('[name="issueDate"]').fill("2040-02-29");
+    await annual.check();
+    await expect(page.locator('time[datetime="2041-02-28"]')).toBeVisible();
+    await page.locator('[name="itemName"]').fill("Webhosting");
+    await page.locator('[name="unitPrice"]').fill("1000");
+    const id = await submitInvoice(page);
+    const invoice = await readInvoice(id);
+    expect(invoice.clientId).toBe("client-annual");
+    expect(invoice.clientName).toBe("Jana Testovací");
+    expect((await db.query('SELECT count(*) FROM "Client"')).rows[0].count).toBe("1");
+    await expect(page.getByRole("button", { name: "Zastavit opakování" })).toBeVisible();
+    await page.goto("/invoices");
+    await expect(page.getByText("Roční opakování", { exact: true }).filter({ visible: true })).toBeVisible();
+    await page.goto("/clients/client-annual");
+    await expect(page.locator('time[datetime="2041-02-28"]')).toBeVisible();
+    await page.getByRole("link", { name: `Poslední faktura ${invoice.number}` }).click();
+    page.once("dialog", (dialog) => dialog.accept());
+    await page.getByRole("button", { name: "Zastavit opakování" }).click();
+    await expect(page.getByText("Roční opakování bylo zastaveno.")).toBeVisible();
+    expect(await readInvoice(id)).toEqual(invoice);
+    await page.goto("/clients/client-annual");
+    await expect(page.getByText("Aktivní roční opakování")).toHaveCount(0);
+    await page.getByRole("link", { name: "Nová faktura", exact: true }).click();
+    await expect(page.locator('[name="clientId"]')).toHaveValue("client-annual");
+    await expect(annual).not.toBeChecked();
+  });
+}
+
+test("roční faktura s ručně zadaným odběratelem zachová vlastní DUZP plátce", async ({ page }) => {
+  await db.query(`UPDATE "UserProfile" SET "vatPayerStatus" = 'PAYER'`);
+  await signIn(page);
+  await fillInvoice(page, "1", "1000");
+  await page.getByRole("checkbox", { name: "Opakovat každý rok" }).check();
+  const date = page.locator('[name="issueDate"]');
+  const supply = page.locator('[name="taxableSupplyDate"]');
+  await date.fill("2040-04-15");
+  await expect(supply).toHaveValue("2040-04-15");
+  await supply.fill("2040-03-31");
+  await date.fill("2040-04-16");
+  await expect(supply).toHaveValue("2040-03-31");
+  await expect(page.locator('time[datetime="2041-04-16"]')).toBeVisible();
+  const id = await submitInvoice(page);
+  const invoice = await readInvoice(id);
+  expect(invoice.taxableSupplyDate.toISOString().slice(0, 10)).toBe("2040-03-31");
+  expect(invoice.total).toBe("1210.00");
+  await page.goto(`/invoices/${id}/edit`);
+  await expect(page.getByRole("checkbox", { name: "Opakovat každý rok" })).toHaveCount(0);
+  await db.query(`UPDATE "UserProfile" SET "vatPayerStatus" = 'NON_PAYER'`);
+  await page.goto(`/invoices/${id}`);
+  await expect(page.getByText("Automatické vystavování čeká kvůli změně plátcovství DPH.")).toBeVisible();
+});
+
+test("neplatný výběr odběratele neotevře prázdný formulář", async ({ page }) => {
+  await signIn(page);
+  for (const query of ["clientId=", "clientId=missing", "clientId=a&clientId=b"]) {
+    await page.goto(`/invoices/new?${query}`);
+    await expect(page.getByRole("main").getByRole("alert")).toContainText("Vybraný odběratel nebyl nalezen");
+    await expect(page.getByRole("button", { name: "Vystavit fakturu" })).toHaveCount(0);
+  }
+});
+
 test("náhled, uložení, editace a PDF zachovají přesné množství a stejné částky", async ({ page }, info) => {
   await signIn(page);
   await fillInvoice(page, "0,5", "0,29");

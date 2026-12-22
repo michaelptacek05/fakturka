@@ -18,6 +18,7 @@ export type ValidationCode =
   | "ico"
   | "importLimit"
   | "item"
+  | "notfound"
   | "payment"
   | "quantity"
   | "required";

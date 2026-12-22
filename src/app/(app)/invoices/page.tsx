@@ -10,6 +10,7 @@ import { EmptyState } from "@/components/ui/empty-state";
 import { InputField, SelectField } from "@/components/ui/field";
 import { PageHeader } from "@/components/ui/page-header";
 import { InvoiceStatus } from "@/generated/prisma/enums";
+import { formatAnnualDate } from "@/lib/annual-dates";
 import { formatCurrency, formatDate } from "@/lib/format";
 import {
   fromCents,
@@ -70,6 +71,7 @@ const visualStateLabels: Record<InvoiceVisualState, string> = {
 async function getInvoices({ query }: { query?: string }) {
   try {
     return await prisma.invoice.findMany({
+      include: { annualSchedule: { select: { nextIssueDate: true } } },
       orderBy: { createdAt: "desc" },
       where: {
         // Hledáme v údajích zamrzlých na faktuře, ne v aktuálním adresáři.
@@ -227,6 +229,9 @@ export default async function InvoicesPage({
               href: `/invoices/${invoice.id}`,
               id: invoice.id,
               issueDate: formatDate(invoice.issueDate),
+              nextAnnualIssueDate: invoice.annualSchedule
+                ? formatAnnualDate(invoice.annualSchedule.nextIssueDate)
+                : undefined,
               number: invoice.number,
               remaining: summary.isPartiallyPaid
                 ? formatCurrency(fromCents(summary.remainingCents), invoice.currency)

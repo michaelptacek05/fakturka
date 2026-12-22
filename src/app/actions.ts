@@ -14,20 +14,16 @@ import {
   InvoiceStatus,
   VatPayerStatus,
 } from "@/generated/prisma/enums";
-import {
-  addDays,
-  decimalFromCents,
-  toDate,
-} from "@/lib/format";
+import { nextAnnualIssueDate } from "@/lib/annual-dates";
+import { decimalFromCents, toDate } from "@/lib/format";
+import { buildClientData, buildStoredClientSnapshot, resolveInvoiceClient } from "@/lib/invoice-client";
+import { invoiceAmounts, issueInvoice, lockInvoiceProfile } from "@/lib/invoice-issuance";
 import {
   getPaymentSummary,
   resolvePaymentState,
 } from "@/lib/invoice-payment";
 import {
-  buildInvoiceNumber,
-  buildVariableSymbol,
   DEFAULT_INVOICE_NUMBER_FORMAT,
-  getInvoicePeriodKey,
   normalizeInvoiceNumberFormat,
 } from "@/lib/invoice-number";
 import {
@@ -40,7 +36,6 @@ import {
 } from "@/lib/invoice-assets";
 import { prisma } from "@/lib/prisma";
 import { normalizeInvoiceAsset } from "@/lib/invoice-asset-validation";
-import { calculateInvoiceLine, sumInvoiceLines } from "@/lib/invoice-calculations";
 import {
   getOptionalFormString,
   getRequiredFormString,
@@ -49,7 +44,6 @@ import {
   normalizeAccountNumber,
   normalizeBankCode,
   normalizeDic,
-  normalizeEmail,
   normalizeIban,
   normalizeIco,
   normalizeMoneyToCents,
@@ -59,55 +53,30 @@ import {
   ValidationError,
 } from "@/lib/validation";
 
-type ClientData = ReturnType<typeof buildClientData>;
-
-/**
- * Údaje odběratele zamrzlé na faktuře. Vystavený doklad musí zůstat stejný
- * i poté, co se odběratel v adresáři přejmenuje nebo přestěhuje.
- */
-function buildClientSnapshot(clientData: ClientData) {
-  return {
-    clientCity: clientData.city,
-    clientCountry: clientData.country,
-    clientDic: clientData.dic,
-    clientEmail: clientData.email,
-    clientIco: clientData.ico,
-    clientName: clientData.companyName ?? clientData.fullName ?? "",
-    clientPostalCode: clientData.postalCode,
-    clientStreet: clientData.street,
-  };
+/** Data dokladů i výročí reprezentujeme půlnocí UTC. */
+function invoiceDate(value: string | null, fallback: Date) {
+  const input = value ?? fallback.toISOString().slice(0, 10);
+  const date = new Date(`${input}T00:00:00Z`);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(input) || !Number.isFinite(date.getTime()) || date.toISOString().slice(0, 10) !== input) {
+    throw new ValidationError("date", "Neplatné datum faktury.");
+  }
+  return date;
 }
 
-function buildClientData(formData: FormData) {
-  const clientName = getRequiredFormString(formData, "clientName");
-
-  return {
-    city: getRequiredFormString(formData, "clientCity"),
-    companyName: clientName,
-    country: getOptionalFormString(formData, "clientCountry") ?? "Česká republika",
-    dic: normalizeDic(getOptionalFormString(formData, "clientDic")),
-    email: normalizeEmail(getOptionalFormString(formData, "clientEmail")),
-    fullName: null,
-    ico: normalizeIco(getOptionalFormString(formData, "clientIco")),
-    phone: getOptionalFormString(formData, "clientPhone"),
-    postalCode: getRequiredFormString(formData, "clientPostalCode"),
-    street: getRequiredFormString(formData, "clientStreet"),
-  };
-}
-
-function parseInvoiceFormData(formData: FormData, isVatPayer: boolean) {
-  const issueDate = toDate(
-    getOptionalFormString(formData, "issueDate"),
-    new Date(),
-  );
-  const dueDate = toDate(
-    getOptionalFormString(formData, "dueDate"),
-    addDays(issueDate, 14),
-  );
-  const taxableSupplyDate = toDate(
-    getOptionalFormString(formData, "taxableSupplyDate"),
-    issueDate,
-  );
+function parseInvoiceFormData(formData: FormData, isVatPayer: boolean, isRecurring: boolean) {
+  const issueInput = getOptionalFormString(formData, "issueDate");
+  const dueInput = getOptionalFormString(formData, "dueDate");
+  if (isRecurring && (!issueInput || !dueInput)) {
+    throw new ValidationError("date", "Vyplňte datum vystavení a splatnosti.");
+  }
+  const issueDate = invoiceDate(issueInput, new Date());
+  const dueDate = invoiceDate(dueInput, new Date(issueDate.getTime() + 14 * 86_400_000));
+  if (isRecurring && dueDate < issueDate) {
+    throw new ValidationError("date", "Splatnost předchází vystavení.");
+  }
+  const taxableSupplyDate = isVatPayer
+    ? invoiceDate(getOptionalFormString(formData, "taxableSupplyDate"), issueDate)
+    : issueDate;
 
   const itemNames = formData.getAll("itemName");
   const quantities = formData.getAll("quantity");
@@ -138,16 +107,8 @@ function parseInvoiceFormData(formData: FormData, isVatPayer: boolean) {
       const vatRate = isVatPayer
         ? normalizeVatRate(vatRates[index] ?? null)
         : 0;
-      const { lineSubtotalCents, lineVatCents, lineTotalCents } = calculateInvoiceLine({
-        quantity, unitPriceCents, vatRate,
-      });
-
       return {
-        lineSubtotalCents,
-        lineTotalCents,
-        lineVatCents,
         name,
-        position: index + 1,
         quantity,
         unit:
           typeof units[index] === "string" && units[index].trim()
@@ -157,42 +118,23 @@ function parseInvoiceFormData(formData: FormData, isVatPayer: boolean) {
         vatRate,
       };
     })
-    .filter((item): item is {
-      lineSubtotalCents: number;
-      lineTotalCents: number;
-      lineVatCents: number;
-      name: string;
-      position: number;
-      quantity: string;
-      unit: string;
-      unitPriceCents: number;
-      vatRate: number;
-    } => item !== null);
-
-  if (items.length === 0) {
-    throw new ValidationError("item", "Faktura musí mít alespoň jednu položku.");
-  }
-
-  const { subtotalCents, vatTotalCents, totalCents } = sumInvoiceLines(items);
-
-  const clientData = buildClientData(formData);
-  const clientLookup = [
-    clientData.ico ? { ico: clientData.ico } : null,
-    clientData.email ? { email: clientData.email } : null,
-  ].filter(
-    (item): item is { ico: string } | { email: string } => item !== null,
-  );
+    .filter((item) => item !== null);
 
   return {
-    clientData,
-    clientLookup,
+    constantSymbol: getOptionalFormString(formData, "constantSymbol"),
     dueDate,
     issueDate,
     items,
-    subtotalCents,
+    notes: getOptionalFormString(formData, "notes"),
+    specificSymbol: getOptionalFormString(formData, "specificSymbol"),
     taxableSupplyDate,
-    totalCents,
-    vatTotalCents,
+  };
+}
+
+function annualDates(issueDate: Date) {
+  return {
+    anchorDate: issueDate,
+    nextIssueDate: nextAnnualIssueDate(issueDate, new Date()),
   };
 }
 
@@ -315,131 +257,77 @@ export async function upsertProfile(formData: FormData) {
 
 export async function createInvoice(formData: FormData) {
   await requireSession();
-  let profile;
-
-  try {
-    profile = await prisma.userProfile.findFirst({
-      orderBy: { createdAt: "asc" },
-    });
-  } catch {
-    redirect("/invoices/new?error=db");
+  const clientId = getOptionalFormString(formData, "clientId");
+  if (formData.has("clientId") && (!clientId || formData.getAll("clientId").length !== 1)) {
+    redirect("/invoices/new?error=notfound&clientId=");
   }
-
-  if (!profile) {
-    redirect("/settings/profile?missingProfile=1");
-  }
-
-  let invoiceData: ReturnType<typeof parseInvoiceFormData>;
-
-  try {
-    invoiceData = parseInvoiceFormData(
-      formData,
-      profile.vatPayerStatus === VatPayerStatus.PAYER,
-    );
-  } catch (error) {
-    redirect(`/invoices/new?error=${getValidationErrorParam(error)}`);
+  const clientParam = clientId ? `&clientId=${encodeURIComponent(clientId)}` : "";
+  const repeatYearly = formData.has("repeatYearly");
+  if (repeatYearly && (formData.get("repeatYearly") !== "on" || formData.getAll("repeatYearly").length !== 1)) {
+    redirect(`/invoices/new?error=validation${clientParam}`);
   }
 
   let invoiceId;
-
   try {
     invoiceId = await prisma.$transaction(async (tx) => {
-      // Zámek na číselné řadě, aby dvě souběžná uložení nedostala stejné číslo.
-      await tx.$queryRaw`SELECT "id" FROM "InvoiceSequence" WHERE "profileId" = ${profile.id} FOR UPDATE`;
-
-      const sequence = await tx.invoiceSequence.findFirst({
-        orderBy: { createdAt: "asc" },
-        where: { profileId: profile.id },
+      const profile = await lockInvoiceProfile(tx);
+      if (!profile) return null;
+      const data = parseInvoiceFormData(
+        formData,
+        profile.vatPayerStatus === VatPayerStatus.PAYER,
+        repeatYearly,
+      );
+      const client = await resolveInvoiceClient(tx, profile.id, clientId, formData);
+      const invoice = await issueInvoice(tx, {
+        ...data,
+        ...buildStoredClientSnapshot(client),
+        clientId: client.id,
+        profileId: profile.id,
       });
-      const format = sequence?.format ?? DEFAULT_INVOICE_NUMBER_FORMAT;
-      const periodKey = getInvoicePeriodKey(format, invoiceData.issueDate);
-      // Nové období (jiný měsíc nebo rok) začíná pořadím od jedničky.
-      const nextNumber =
-        sequence && sequence.periodKey === periodKey ? sequence.nextNumber : 1;
-      const number = buildInvoiceNumber(format, invoiceData.issueDate, nextNumber);
-
-      const client =
-        invoiceData.clientLookup.length > 0
-          ? await tx.client.findFirst({
-              where: {
-                OR: invoiceData.clientLookup,
-                profileId: profile.id,
-              },
-            })
-          : null;
-
-      const savedClient = client
-        ? await tx.client.update({
-            data: invoiceData.clientData,
-            where: { id: client.id },
-          })
-        : await tx.client.create({
-            data: {
-              ...invoiceData.clientData,
-              profileId: profile.id,
-            },
-          });
-
-      const savedSequence = sequence
-        ? await tx.invoiceSequence.update({
-            data: { nextNumber: nextNumber + 1, periodKey },
-            where: { id: sequence.id },
-          })
-        : await tx.invoiceSequence.create({
-            data: {
-              format,
-              name: "Výchozí",
-              nextNumber: nextNumber + 1,
-              periodKey,
-              profileId: profile.id,
-            },
-          });
-
-      const invoice = await tx.invoice.create({
-        data: {
-          ...buildClientSnapshot(invoiceData.clientData),
-          clientId: savedClient.id,
-          constantSymbol: getOptionalFormString(formData, "constantSymbol"),
-          currency: "CZK",
-          dueDate: invoiceData.dueDate,
-          issueDate: invoiceData.issueDate,
-          items: {
-            create: invoiceData.items.map((item, index) => ({
-              lineSubtotal: decimalFromCents(item.lineSubtotalCents),
-              lineTotal: decimalFromCents(item.lineTotalCents),
-              lineVat: decimalFromCents(item.lineVatCents),
-              name: item.name,
-              position: index + 1,
-              quantity: item.quantity,
-              unit: item.unit,
-              unitPrice: decimalFromCents(item.unitPriceCents),
-              vatRate: item.vatRate.toFixed(2),
-            })),
-          },
-          notes: getOptionalFormString(formData, "notes"),
-          number,
-          profileId: profile.id,
-          sequenceId: savedSequence.id,
-          specificSymbol: getOptionalFormString(formData, "specificSymbol"),
-          status: InvoiceStatus.ISSUED,
-          subtotal: decimalFromCents(invoiceData.subtotalCents),
-          taxableSupplyDate: invoiceData.taxableSupplyDate,
-          total: decimalFromCents(invoiceData.totalCents),
-          variableSymbol: buildVariableSymbol(number),
-          vatTotal: decimalFromCents(invoiceData.vatTotalCents),
-        },
-        select: { id: true },
-      });
-
+      if (repeatYearly) {
+        await tx.annualInvoiceSchedule.create({
+          data: { ...annualDates(data.issueDate), invoiceId: invoice.id, vatPayerStatus: profile.vatPayerStatus },
+        });
+      }
       return invoice.id;
     });
-  } catch {
-    redirect("/invoices/new?error=db");
+  } catch (error) {
+    const code = error instanceof ValidationError ? getValidationErrorParam(error) : "db";
+    redirect(`/invoices/new?error=${code}${clientParam}`);
   }
 
+  if (!invoiceId) redirect("/settings/profile?missingProfile=1");
   revalidatePath("/");
   revalidatePath("/invoices");
+  revalidatePath("/clients");
+  if (clientId) revalidatePath(`/clients/${clientId}`);
   redirect(`/invoices/${invoiceId}`);
+}
+
+export async function stopAnnualSchedule(invoiceId: string, scheduleId: string) {
+  await requireSession();
+  if (typeof invoiceId !== "string" || !invoiceId || typeof scheduleId !== "string" || !scheduleId) {
+    redirect("/invoices?error=notfound");
+  }
+  try {
+    const profile = await prisma.userProfile.findFirst({
+      orderBy: { createdAt: "asc" },
+      select: { id: true },
+    });
+    // Stejné ID plánu platí i v případě, že od otevření stránky mezitím
+    // proběhlo další vystavení. Žádná vystavená faktura se zde nemění.
+    if (profile) {
+      await prisma.annualInvoiceSchedule.deleteMany({
+        where: { id: scheduleId, invoice: { profileId: profile.id } },
+      });
+    }
+  } catch {
+    redirect(`/invoices/${invoiceId}?error=db`);
+  }
+
+  revalidatePath("/clients", "layout");
+  revalidatePath("/invoices", "layout");
+  redirect(`/invoices/${invoiceId}?stopped=1`);
 }
 
 export async function updateInvoice(invoiceId: string, formData: FormData) {
@@ -459,80 +347,50 @@ export async function updateInvoice(invoiceId: string, formData: FormData) {
     redirect("/settings/profile?missingProfile=1");
   }
 
-  let invoice;
-
-  try {
-    invoice = await prisma.invoice.findFirst({
-      where: { id: invoiceId, profileId: profile.id },
-      select: { clientId: true, paidAmount: true, status: true, total: true },
-    });
-  } catch {
-    redirect(`/invoices/${invoiceId}/edit?error=db`);
-  }
-
-  if (!invoice) {
-    redirect("/invoices?error=notfound");
-  }
-
-  if (invoice.status === InvoiceStatus.CANCELLED || invoice.status === InvoiceStatus.PAID) {
-    redirect(`/invoices/${invoiceId}/edit?error=readonly`);
-  }
-
-  // Změna položek by posunula celkovou částku pod už evidované úhrady.
-  if (getPaymentSummary(invoice).paidCents > 0) {
-    redirect(`/invoices/${invoiceId}/edit?error=paidlock`);
-  }
-
-  let invoiceData: ReturnType<typeof parseInvoiceFormData>;
-
-  try {
-    invoiceData = parseInvoiceFormData(
-      formData,
-      profile.vatPayerStatus === VatPayerStatus.PAYER,
-    );
-  } catch (error) {
-    redirect(`/invoices/${invoiceId}/edit?error=${getValidationErrorParam(error)}`);
-  }
-
   try {
     await prisma.$transaction(async (tx) => {
-      // Záměrně needitujeme záznam odběratele v adresáři — úprava jedné
-      // faktury nesmí přepsat údaje na ostatních dokladech.
-      await tx.invoiceItem.deleteMany({
-        where: { invoiceId },
+      // Stejné pořadí zámků jako při automatickém vystavení. Souběžná
+      // úhrada nesmí projít mezi kontrolou dokladu a zápisem změn.
+      await tx.$queryRaw`SELECT id FROM "AnnualInvoiceSchedule" WHERE "invoiceId" = ${invoiceId} FOR UPDATE`;
+      await tx.$queryRaw`SELECT id FROM "Invoice" WHERE id = ${invoiceId} FOR UPDATE`;
+      const invoice = await tx.invoice.findFirst({
+        where: { id: invoiceId, profileId: profile.id },
+        select: { issueDate: true, status: true, annualSchedule: true, _count: { select: { payments: true } } },
       });
+      if (!invoice) throw new PaymentStateError("notfound");
+      if (invoice.status === InvoiceStatus.CANCELLED || invoice.status === InvoiceStatus.PAID) {
+        throw new PaymentStateError("readonly");
+      }
+      if (invoice._count.payments > 0) throw new PaymentStateError("paidlock");
 
+      const { items, ...data } = parseInvoiceFormData(
+        formData,
+        profile.vatPayerStatus === VatPayerStatus.PAYER,
+        Boolean(invoice.annualSchedule),
+      );
+      // Při běžné editaci zachováme i původní výročí 29. února.
+      if (invoice.annualSchedule && invoice.issueDate.getTime() !== data.issueDate.getTime()) {
+        await tx.annualInvoiceSchedule.update({ where: { invoiceId }, data: annualDates(data.issueDate) });
+      }
+
+      // Úprava odběratele na jednom dokladu nikdy nepřepisuje adresář.
+      await tx.invoiceItem.deleteMany({ where: { invoiceId } });
       await tx.invoice.update({
         data: {
-          ...buildClientSnapshot(invoiceData.clientData),
-          constantSymbol: getOptionalFormString(formData, "constantSymbol"),
-          dueDate: invoiceData.dueDate,
-          issueDate: invoiceData.issueDate,
-          items: {
-            create: invoiceData.items.map((item, index) => ({
-              lineSubtotal: decimalFromCents(item.lineSubtotalCents),
-              lineTotal: decimalFromCents(item.lineTotalCents),
-              lineVat: decimalFromCents(item.lineVatCents),
-              name: item.name,
-              position: index + 1,
-              quantity: item.quantity,
-              unit: item.unit,
-              unitPrice: decimalFromCents(item.unitPriceCents),
-              vatRate: item.vatRate.toFixed(2),
-            })),
-          },
-          notes: getOptionalFormString(formData, "notes"),
-          specificSymbol: getOptionalFormString(formData, "specificSymbol"),
-          subtotal: decimalFromCents(invoiceData.subtotalCents),
-          taxableSupplyDate: invoiceData.taxableSupplyDate,
-          total: decimalFromCents(invoiceData.totalCents),
-          vatTotal: decimalFromCents(invoiceData.vatTotalCents),
+          ...data,
+          ...buildStoredClientSnapshot(buildClientData(formData)),
+          ...invoiceAmounts(items),
         },
         where: { id: invoiceId },
       });
     });
-  } catch {
-    redirect(`/invoices/${invoiceId}/edit?error=db`);
+  } catch (error) {
+    if (error instanceof PaymentStateError) {
+      if (error.code === "notfound") redirect("/invoices?error=notfound");
+      redirect(`/invoices/${invoiceId}/edit?error=${error.code}`);
+    }
+    const code = error instanceof ValidationError ? getValidationErrorParam(error) : "db";
+    redirect(`/invoices/${invoiceId}/edit?error=${code}`);
   }
 
   revalidatePath("/invoices");
@@ -785,6 +643,7 @@ export async function cancelInvoice(invoiceId: string, formData?: FormData) {
   try {
     await prisma.$transaction(
       async (tx) => {
+        await tx.annualInvoiceSchedule.deleteMany({ where: { invoiceId } });
         // Stav se přepíná první — `resolvePaymentState` pak stornovaný doklad
         // nepřeklopí zpátky na vystavený, jen dopočítá uhrazenou částku.
         await tx.invoice.update({

@@ -1,6 +1,6 @@
 import { requireSession } from "@/lib/auth-session";
 import Link from "next/link";
-import { Download, Search, UserPlus } from "lucide-react";
+import { Download, FilePlus2, Search, UserPlus } from "lucide-react";
 
 import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
@@ -20,6 +20,20 @@ import {
 import { prisma } from "@/lib/prisma";
 
 export const dynamic = "force-dynamic";
+
+function NewInvoiceLink({ clientId, clientName }: { clientId: string; clientName: string }) {
+  return (
+    <Button asChild size="sm" variant="outline">
+      <Link
+        href={`/invoices/new?clientId=${encodeURIComponent(clientId)}`}
+        aria-label={`Nová faktura pro odběratele ${clientName}`}
+      >
+        <FilePlus2 aria-hidden="true" />
+        Nová faktura
+      </Link>
+    </Button>
+  );
+}
 
 async function getProfile() {
   try {
@@ -157,6 +171,9 @@ export default async function ClientsPage({
                 <p className="mt-1 text-sm text-muted-foreground">{client.ico ? `IČO ${client.ico}` : "Bez IČO"}{client.city ? ` · ${client.city}` : ""}</p>
                 {client.email ? <a className="mt-2 inline-flex min-h-11 items-center break-all text-sm text-primary underline-offset-4 hover:underline" href={`mailto:${client.email}`}>{client.email}</a> : null}
                 {client.phone ? <a className="flex min-h-11 items-center text-sm text-primary" href={`tel:${client.phone}`}>{client.phone}</a> : null}
+                <div className="mt-3">
+                  <NewInvoiceLink clientId={client.id} clientName={client.companyName ?? client.fullName ?? "Bez názvu"} />
+                </div>
               </li>
             ))}
           </ul>
@@ -165,6 +182,7 @@ export default async function ClientsPage({
               <TableHeader>
                 <TableRow className="hover:bg-transparent">
                   <TableHead>Odběratel</TableHead>
+                  <TableHead>Akce</TableHead>
                   <TableHead>IČO</TableHead>
                   <TableHead>Město</TableHead>
                   <TableHead>E-mail</TableHead>
@@ -181,6 +199,9 @@ export default async function ClientsPage({
                       >
                         {client.companyName ?? client.fullName ?? "Bez názvu"}
                       </Link>
+                    </TableCell>
+                    <TableCell>
+                      <NewInvoiceLink clientId={client.id} clientName={client.companyName ?? client.fullName ?? "Bez názvu"} />
                     </TableCell>
                     <TableCell className="text-muted-foreground">
                       {client.ico || "—"}

@@ -2,6 +2,12 @@
   "name": "fakturka",
   "version": "0.1.0",
   "private": true,
+  "imports": {
+    "#annual-invoices": {
+      "edge-light": "./src/lib/annual-invoices.edge.ts",
+      "default": "./src/lib/annual-invoices.ts"
+    }
+  },
   "scripts": {
     "dev": "next dev",
     "db": "docker compose -f docker-compose.dev.yml up -d db",

@@ -4,6 +4,7 @@ import Image from "next/image";
 import { notFound } from "next/navigation";
 import { ArrowLeft, Download, Pencil } from "lucide-react";
 
+import { stopAnnualSchedule } from "@/app/actions";
 import { InvoicePaymentsCard } from "@/components/invoices/invoice-payments-card";
 import { InvoiceStatusActions } from "@/components/invoices/invoice-status-actions";
 import { PaymentQr } from "@/components/invoices/payment-qr";
@@ -11,7 +12,11 @@ import { PrintButton } from "@/components/invoices/print-button";
 import { Alert } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { Card, CardContent, CardTitle } from "@/components/ui/card";
+import { ConfirmForm } from "@/components/ui/confirm-form";
+import { SubmitButton } from "@/components/ui/submit-button";
 import { InvoiceAssetType, VatPayerStatus } from "@/generated/prisma/enums";
+import { formatAnnualDate, startOfUtcDay } from "@/lib/annual-dates";
 import { formatCurrency, formatDate, numberFormatter } from "@/lib/format";
 import { formatQuantity } from "@/lib/invoice-calculations";
 import {
@@ -37,6 +42,7 @@ async function getInvoice(id: string) {
   try {
     return await prisma.invoice.findUnique({
       include: {
+        annualSchedule: true,
         items: {
           orderBy: { position: "asc" },
         },
@@ -99,6 +105,11 @@ export default async function InvoiceDetailPage({
   const invoice = await getInvoice(id);
   const query = await searchParams;
 
+  if (!invoice) {
+    notFound();
+  }
+
+  const { annualSchedule } = invoice;
   const flashMessage =
     query?.saved === "1"
       ? "Změny faktury byly uloženy."
@@ -108,17 +119,16 @@ export default async function InvoiceDetailPage({
           ? "Faktura byla stornována a vrácení úhrady zaevidováno."
           : query?.cancelled === "1"
             ? "Faktura byla stornována."
-          : query?.payment === "added"
-            ? "Úhrada byla zaevidována."
-            : query?.payment === "removed"
-              ? "Úhrada byla smazána."
-              : null;
+            : query?.payment === "added"
+              ? "Úhrada byla zaevidována."
+              : query?.payment === "removed"
+                ? "Úhrada byla smazána."
+                : query?.stopped === "1" && !annualSchedule
+                  ? "Roční opakování bylo zastaveno."
+                  : null;
   const errorMessage = getErrorMessage(query?.error);
 
-  if (!invoice) {
-    notFound();
-  }
-
+  const today = startOfUtcDay(new Date());
   const supplierName = invoice.profile.companyName || invoice.profile.displayName;
   const clientName = invoice.clientName;
   const isVatPayer = invoice.profile.vatPayerStatus === VatPayerStatus.PAYER;
@@ -196,6 +206,56 @@ export default async function InvoiceDetailPage({
         <div className="print-hidden">
           <Alert variant="destructive" title={errorMessage} />
         </div>
+      ) : null}
+
+      {annualSchedule ? (
+        <Card className="print-hidden">
+          <CardContent className="space-y-3 px-4 py-3">
+            <div className="flex flex-col items-start gap-3 sm:flex-row sm:justify-between">
+              <div className="space-y-1 text-sm">
+                <CardTitle className="text-sm">Roční opakování</CardTitle>
+                <p>
+                  Další vystavení{" "}
+                  <strong className="whitespace-nowrap font-medium">
+                    {formatAnnualDate(annualSchedule.nextIssueDate)}
+                  </strong>
+                </p>
+                <p className="text-muted-foreground">
+                  Příští faktura převezme položky z tohoto dokladu a údaje
+                  odběratele z adresáře. Stornováním nebo smazáním tohoto
+                  dokladu opakování ukončíte.
+                </p>
+              </div>
+              <ConfirmForm
+                action={stopAnnualSchedule.bind(null, invoice.id, annualSchedule.id)}
+                message="Opravdu chcete zastavit roční opakování této faktury?"
+              >
+                <SubmitButton
+                  variant="outline"
+                  size="sm"
+                  pendingLabel="Zastavuji…"
+                >
+                  Zastavit opakování
+                </SubmitButton>
+              </ConfirmForm>
+            </div>
+            {annualSchedule.vatPayerStatus !== invoice.profile.vatPayerStatus ? (
+              <Alert
+                variant="warning"
+                title="Automatické vystavování čeká kvůli změně plátcovství DPH."
+              >
+                Zastavte opakování a založte novou sérii s odpovídajícími sazbami
+                DPH.
+              </Alert>
+            ) : null}
+            {annualSchedule.nextIssueDate < today ? (
+              <Alert variant="warning" title="Termín vystavení uplynul.">
+                Zkontrolujte údaje odběratele v adresáři. Pokud jsou splněné
+                podmínky série, aplikace se může o vystavení pokusit znovu.
+              </Alert>
+            ) : null}
+          </CardContent>
+        </Card>
       ) : null}
 
       <InvoicePaymentsCard
