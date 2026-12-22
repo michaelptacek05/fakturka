@@ -27,6 +27,7 @@ async function getInvoice(id: string) {
   try {
     return await prisma.invoice.findUnique({
       include: {
+        annualSchedule: true,
         client: true,
         items: { orderBy: { position: "asc" } },
         profile: true,
@@ -97,8 +98,16 @@ export default async function InvoiceEditPage({
         <Alert variant="destructive" title={errorMessage} />
       ) : null}
 
+      {invoice.annualSchedule ? (
+        <Alert className="print-hidden" title="Roční opakování">
+          Změna položek ovlivní příští vystavení a změna data vystavení posune
+          výročí. Údaje odběratele se při příštím vystavení převezmou z adresáře.
+        </Alert>
+      ) : null}
+
       <InvoiceForm
         action={updateInvoice.bind(null, invoice.id)}
+        hasAnnualSchedule={Boolean(invoice.annualSchedule)}
         defaultIssueDate={formatDateInput(invoice.issueDate)}
         defaultDueDate={formatDateInput(invoice.dueDate)}
         defaultTaxableSupplyDate={formatDateInput(

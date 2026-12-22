@@ -183,6 +183,7 @@ model Invoice {
   createdAt         DateTime         @default(now())
   updatedAt         DateTime         @updatedAt
   client            Client           @relation(fields: [clientId], references: [id], onDelete: Restrict)
+  annualSchedule    AnnualInvoiceSchedule?
   items             InvoiceItem[]
   payments          InvoicePayment[]
   profile           UserProfile      @relation(fields: [profileId], references: [id], onDelete: Cascade)
@@ -192,6 +193,17 @@ model Invoice {
   @@index([clientId])
   @@index([profileId, status])
   @@index([dueDate])
+}
+
+model AnnualInvoiceSchedule {
+  id             String         @id @default(cuid())
+  invoiceId      String         @unique
+  invoice        Invoice        @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
+  anchorDate     DateTime       @db.Date
+  nextIssueDate  DateTime       @db.Date
+  vatPayerStatus VatPayerStatus
+
+  @@index([nextIssueDate])
 }
 
 model InvoiceItem {

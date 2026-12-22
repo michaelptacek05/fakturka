@@ -9,6 +9,7 @@ Tento projekt je vibe coded. Vzniká iterativně s pomocí AI asistenta, s důra
 - Lokální OSVČ profil vystavitele včetně bankovních údajů.
 - Přihlášení jedním heslem přes proměnnou prostředí.
 - Adresář odběratelů.
+- Vystavení faktury přímo z adresáře a automatické roční opakování.
 - Vyhledávání firem přes ARES.
 - Vytvoření, úprava, storno a označení faktury jako zaplacené.
 - Částečné úhrady: faktura se eviduje po splátkách a zůstává nezaplacená,
@@ -298,6 +299,41 @@ Odhad je zjednodušený: nepočítá minimální zálohy u hlavní činnosti, zv
 sazbu daně 23 %, ani jiné slevy než na poplatníka. **Nenahrazuje účetní ani
 daňové poradenství** — aktuální sazby si ověřte na ČSSZ a u své zdravotní
 pojišťovny.
+
+## Faktura z adresáře a roční opakování
+
+V **Odběratelích** klikněte na **Nová faktura** v seznamu nebo na detailu
+odběratele. Zkontrolujte adresu a doplňte položky. Faktura se při uložení
+propojí s vybraným záznamem i bez IČO a e-mailu. Údaje můžete před vystavením
+opravit přes **Upravit odběratele**.
+
+V části **Termíny** můžete při vytváření faktury zaškrtnout **Opakovat každý rok**.
+Volba je ve výchozím nastavení vypnutá a funguje i při ručním zadání odběratele.
+Formulář ukáže nejbližší budoucí výročí. První fakturu vystavíte sami, každou
+další aplikace automaticky vystaví jako neuhrazenou v CZK s novým číslem
+a variabilním symbolem. **Odeslání odběrateli zůstává na vás.**
+
+- Další faktura použije aktuální údaje z adresáře. Z posledního dokladu
+  převezme položky včetně cen a sazeb, poznámku, konstantní a specifický symbol
+  i počet dnů mezi vystavením a splatností nebo DUZP. Texty položek ani rok
+  v poznámce se automaticky nepřepisují.
+- Termíny najdete v přehledu faktur a na detailu odběratele. Na poslední
+  faktuře můžete zvolit **Zastavit opakování** i po úhradě. Doklady i platby
+  zůstanou zachované. Storno nebo smazání poslední faktury plán také ukončí.
+  Pokud poslední doklad upravíte, další faktura použije nové položky.
+  Změnou data vystavení posunete i výročí.
+- Běžící server kontroluje termíny po startu a pak každých 15 minut podle UTC.
+  Prohlížeč můžete zavřít. Po výpadku vystaví za každý zmeškaný plán jednu
+  fakturu s aktuálním datem a pokračuje od dalšího výročí. Výročí 29. února
+  připadá v běžném roce na 28. února a v přestupném opět na 29. února.
+- Při změně plátcovství DPH nebo neúplných údajích odběratele vystavení počká.
+  Údaje opravte v adresáři. Při změně režimu DPH zastavte původní opakování
+  a založte nové s odpovídajícími sazbami.
+
+Před prvním spuštěním nové verze aplikujte migraci
+`20261222000000_annual_invoice_schedule`. Přidá tabulku
+`AnnualInvoiceSchedule` bez změn stávajících faktur. Plánovač běží přímo
+v serveru Node.js a nepotřebuje samostatný cron ani veřejnou URL.
 
 ## Úhrady faktur
 
